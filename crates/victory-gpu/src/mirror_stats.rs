@@ -26,6 +26,13 @@ pub(crate) fn on() -> bool {
     level() > 0
 }
 
+/// `VICTORY_MIRROR_TIMES=1` (with the counters on): the time of every table entry, by path and class.
+/// Two clock reads per entry, which the figures subtract; off by default.
+pub(crate) fn times() -> bool {
+    static TIMES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    on() && *TIMES.get_or_init(|| std::env::var("VICTORY_MIRROR_TIMES").as_deref() == Ok("1"))
+}
+
 /// The kinds of access, as [`crate::descriptor::host::mirror_class`] tells them.
 const CLASSES: [&str; 7] = [
     "constant",
@@ -54,6 +61,9 @@ pub(crate) const NULL: usize = 3;
 const ZERO: AtomicU64 = AtomicU64::new(0);
 const ROW: [AtomicU64; N] = [ZERO; N];
 const ROW3: [AtomicU64; 3] = [ZERO; 3];
+const ROWT: [AtomicU64; N + 1] = [ZERO; N + 1];
+/// The class of an entry with no view.
+pub(crate) const NONE: usize = N;
 
 /// Groups of table entries a draw reads, by how they were read: direct; fresh for a constant buffer
 /// only; fresh for the span only (the table lies past the host heap); fresh for both.
@@ -81,6 +91,12 @@ static CONSTANT_HOMES: [AtomicU64; 3] = [ZERO; 3];
 static UAV: [AtomicU64; 3] = [ZERO; 3];
 /// What went to the card: takes of the copies with changed bytes, copies, ranges, bytes.
 static CARD_SENT: [AtomicU64; 4] = [ZERO; 4];
+/// Entries timed (`VICTORY_MIRROR_TIMES`), by path and class; the last class is "no view" (a null).
+static TIMED: [[AtomicU64; N + 1]; 2] = [ROWT; 2];
+/// Nanoseconds in those entries, clock reads taken out.
+static ENTRY_NANOS: [[AtomicU64; N + 1]; 2] = [ROWT; 2];
+/// Entries of new fresh tables no used-resource list names (filled because they lie in the range), by class.
+static UNNAMED: [AtomicU64; N] = [ZERO; N];
 
 fn bump(counter: &AtomicU64) {
     counter.fetch_add(1, Relaxed);
@@ -119,6 +135,14 @@ pub(crate) fn entry(path: usize, class: usize) {
 /// A fresh table's entry, made as `how`.
 pub(crate) fn made(how: usize, class: usize) {
     bump(&MADE[how][class]);
+}
+
+/// A fresh table's entry of `class`, `named` or not by the used-resource list.
+pub(crate) fn fresh_entry(class: usize, named: bool) {
+    bump(&ENTRIES[FRESH][class]);
+    if !named {
+        bump(&UNNAMED[class]);
+    }
 }
 
 pub(crate) fn constant_bytes(bytes: u64) {
@@ -200,6 +224,55 @@ impl Drop for Timer {
     fn drop(&mut self) {
         if let Some((path, started)) = self.0 {
             NANOS[path].fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
+        }
+    }
+}
+
+/// What two clock reads cost, in nanoseconds (taken out of every timed entry).
+fn clock_nanos() -> u64 {
+    static NANOS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *NANOS.get_or_init(|| {
+        const ROUNDS: u64 = 20_000;
+        let began = Instant::now();
+        let mut sum = 0u64;
+        for _ in 0..ROUNDS {
+            let started = Instant::now();
+            sum += started.elapsed().as_nanos() as u64;
+        }
+        std::hint::black_box(sum);
+        began.elapsed().as_nanos() as u64 / ROUNDS
+    })
+}
+
+/// The time of one table entry (`VICTORY_MIRROR_TIMES=1`), counted under its class when dropped; an
+/// entry whose class is never told is not counted.
+pub(crate) struct EntryTimer {
+    path: usize,
+    started: Option<Instant>,
+    class: Option<usize>,
+}
+
+impl EntryTimer {
+    pub(crate) fn start(path: usize) -> EntryTimer {
+        let started = times().then(Instant::now);
+        EntryTimer {
+            path,
+            started,
+            class: None,
+        }
+    }
+
+    pub(crate) fn class(&mut self, class: usize) {
+        self.class = Some(class);
+    }
+}
+
+impl Drop for EntryTimer {
+    fn drop(&mut self) {
+        if let (Some(started), Some(class)) = (self.started, self.class) {
+            let nanos = (started.elapsed().as_nanos() as u64).saturating_sub(clock_nanos());
+            bump(&TIMED[self.path][class]);
+            ENTRY_NANOS[self.path][class].fetch_add(nanos, Relaxed);
         }
     }
 }
@@ -297,6 +370,54 @@ pub(crate) fn log(frames: f64) {
         uav[1],
         uav[2] / (1 << 20) as f64,
     );
+    let unnamed = take(&UNNAMED, frames);
+    tracing::info!(
+        "mirror stats, entries of new fresh tables that no used-resource list names (filled because they lie in the range): {}",
+        shown(&unnamed),
+    );
+    if times() {
+        let timed: Vec<Vec<f64>> = TIMED.iter().map(|row| take(row, frames).to_vec()).collect();
+        let spent: Vec<Vec<f64>> = ENTRY_NANOS
+            .iter()
+            .map(|row| take(row, frames).to_vec())
+            .collect();
+        let shown_time = |path: usize| -> String {
+            (0..=N)
+                .filter(|&c| timed[path][c] >= 0.05)
+                .map(|c| {
+                    let name = if c == NONE { "no view" } else { CLASSES[c] };
+                    format!(
+                        "{name} {:.1} ms ({:.0}, {:.0} ns each)",
+                        spent[path][c] / 1e6,
+                        timed[path][c],
+                        spent[path][c] / timed[path][c]
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let entries_ns = |path: usize| spent[path].iter().sum::<f64>();
+        let counted = |path: usize| timed[path].iter().sum::<f64>();
+        // (The paths' own timers hold the entries' clock reads too: taken out here, to show what is left.)
+        let rest =
+            |path: usize| nanos[path] - entries_ns(path) - counted(path) * clock_nanos() as f64;
+        tracing::info!(
+            "mirror stats (VICTORY_MIRROR_TIMES), time per entry, per frame, all threads, a clock read is {} ns: direct {:.2} ms in all, {:.2} ms in \
+             {:.0} entries: {}; fresh {:.2} ms in all, {:.2} ms in {:.0} entries: {}; the rest of the fresh path (finding the table, making room, \
+             flushing the batch) {:.2} ms, of the direct path {:.2} ms",
+            clock_nanos(),
+            nanos[0] / 1e6,
+            entries_ns(DIRECT) / 1e6,
+            counted(DIRECT),
+            shown_time(DIRECT),
+            nanos[1] / 1e6,
+            entries_ns(FRESH) / 1e6,
+            counted(FRESH),
+            shown_time(FRESH),
+            rest(FRESH) / 1e6,
+            rest(DIRECT) / 1e6,
+        );
+    }
     let sent = take(&CARD_SENT, frames);
     let (live, live_bytes, carded, carded_bytes) = crate::shadow::mirror_census();
     tracing::info!(

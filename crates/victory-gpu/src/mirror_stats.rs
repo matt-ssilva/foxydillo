@@ -100,9 +100,10 @@ static UNNAMED: [AtomicU64; N] = [ZERO; N];
 
 /// Constant buffers of fresh tables with `VICTORY_MIRROR_CBV=1`: made as a host copy's, found in no copy
 /// (made as before), refused by the heap (not a title buffer's copy, run full, out of reach; made as before).
-static MIRRORED: [AtomicU64; 3] = [ZERO; 3];
+static MIRRORED: [AtomicU64; 4] = [ZERO; 4];
 
-/// A constant buffer of a fresh table: 0 read from a host copy, 1 no copy found, 2 the heap refused it.
+/// A constant buffer of a fresh table: 0 read from a host copy, 1 no copy found, 2 the heap refused it,
+/// 3 not one the programs read as a constant buffer only (made as before).
 pub(crate) fn mirrored(kind: usize) {
     bump(&MIRRORED[kind]);
 }
@@ -350,10 +351,11 @@ pub(crate) fn log(frames: f64) {
     if crate::descriptor::host::mirror_cbv() {
         let m = take(&MIRRORED, frames);
         tracing::info!(
-            "mirror stats (VICTORY_MIRROR_CBV=1), constant buffers of fresh tables per frame: {:.0} read from a host copy, {:.0} found in no copy, {:.0} refused by the heap (both made as before)",
+            "mirror stats (VICTORY_MIRROR_CBV=1), constant buffers of fresh tables per frame: {:.0} read from a host copy, {:.0} found in no copy, {:.0} refused by the heap, {:.0} read as more than a constant buffer or not named (all made as before)",
             m[0],
             m[1],
             m[2],
+            m[3],
         );
     }
     let homes: Vec<[f64; 3]> = HOMES.iter().map(|row| take(row, frames)).collect();

@@ -41,6 +41,14 @@ struct TableGroup {
     indexed: Vec<RootIndexedView>,
     // Descriptor number -> first declaration, matching the bind-time search.
     by_descriptor: Vec<(u32, usize)>,
+    /// With `VICTORY_MIRROR_CBV=1`: the descriptors (by number) that some program of the
+    /// pipeline reads as anything but a constant buffer (a buffer view by vector loads reads
+    /// a constant buffer's raw twin), sorted.
+    raw_read: Vec<u32>,
+    /// Of the descriptors that programs read as constant buffers only, and of those that
+    /// not: what tells two pipelines' reads of one table apart (a table made for one is
+    /// not the other's).
+    mirror_key: u64,
 }
 
 impl TablePlan {
@@ -61,6 +69,8 @@ impl TablePlan {
                 max_dword: 0,
                 entries: Vec::new(),
                 by_descriptor: Vec::new(),
+                raw_read: Vec::new(),
+                mirror_key: 0,
                 indexed: indexed.iter().filter(|v| v.table_slot == slot).copied().collect(),
             })
             .collect();
@@ -82,6 +92,34 @@ impl TablePlan {
         for group in &mut groups {
             group.by_descriptor.sort_unstable();
             group.by_descriptor.dedup_by_key(|item| item.0);
+            group.raw_read = group
+                .entries
+                .iter()
+                .filter(|u| u.kind != ResourceType::Cbv)
+                .map(|u| u.table_offset_dwords / 8)
+                .collect();
+            group.raw_read.sort_unstable();
+            group.raw_read.dedup();
+            // FNV-1a over the descriptors read as anything but a constant buffer, then those
+            // read as one.
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            let mut put = |x: u32| h = (h ^ u64::from(x)).wrapping_mul(0x0000_0100_0000_01b3);
+            for &d in &group.raw_read {
+                put(d);
+            }
+            put(u32::MAX);
+            let mut named: Vec<u32> = group
+                .entries
+                .iter()
+                .filter(|u| u.kind == ResourceType::Cbv)
+                .map(|u| u.table_offset_dwords / 8)
+                .collect();
+            named.sort_unstable();
+            named.dedup();
+            for d in named {
+                put(d);
+            }
+            group.mirror_key = h;
         }
         Self { groups, direct }
     }
@@ -4798,7 +4836,11 @@ impl State {
                     // SAFETY: a descriptor slot in title memory.
                     h.add(unsafe { (at as *const [u32; 3]).read_unaligned() });
                 }
-                (table, n, h.0)
+                // (With `VICTORY_MIRROR_CBV=1` also how the pipeline reads the entries: a
+                // table whose constant buffers one pipeline's programs read from a
+                // host copy only is not that of another that reads them as raw bytes.)
+                let by_reads = if crate::descriptor::host::mirror_cbv() { group.mirror_key } else { 0 };
+                (table, n, h.0 ^ by_reads)
             };
             // Who reads of it, and as what, as far as [`readable`] goes by it.
             let reader = ReadyReader {
@@ -4987,7 +5029,15 @@ impl State {
                         // `VICTORY_MIRROR_CBV=1`: the draw's shaders read it from the
                         // host copy of the memory it lies in, brought up to date for
                         // the list; no bytes are copied and no view made.
-                        if mirror_cbv {
+                        // Only what the programs read as a constant buffer and nothing
+                        // else: no twin (raw bytes by vector loads) and no view of its own
+                        // for another read of the slot.
+                        let reads_only_as_constant = used.is_some_and(|u| u.kind == ResourceType::Cbv)
+                            && group.raw_read.binary_search(&k).is_err();
+                        if mirror_cbv && !reads_only_as_constant && crate::mirror_stats::on() {
+                            crate::mirror_stats::mirrored(3);
+                        }
+                        if mirror_cbv && reads_only_as_constant {
                             let found = match &last_copy {
                                 Some(shadow) if shadow.span().0 <= address
                                     && address + u64::from(size) <= shadow.span().0 + shadow.span().1 => Some(shadow.clone()),

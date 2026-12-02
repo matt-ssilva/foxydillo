@@ -137,6 +137,14 @@ pub(crate) fn mirror_cbv() -> bool {
     })
 }
 
+/// `VICTORY_MIRROR_CBV_PC=0`: a constant buffer in a host copy that lies in
+/// upload memory (not on the card) is made as before (a diagnostic; on by
+/// default).
+fn mirror_pc() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_MIRROR_CBV_PC").is_none_or(|v| v != "0"))
+}
+
 /// How many host copies a heap makes views of for its constant buffers
 /// (`VICTORY_MIRROR_COPIES`, at most 4,095); a constant buffer in another
 /// is made as before.
@@ -4433,6 +4441,9 @@ impl HostHeap {
     ) -> bool {
         let Some((_, _, bvt)) = &self.bvt else { return false };
         if size == 0 || index >= victory_shader::emit::SLOT_STRIDES_COUNT {
+            return false;
+        }
+        if !shadow.carded() && !mirror_pc() {
             return false;
         }
         let Some((view, covered)) = self.copy_view(shadow) else { return false };

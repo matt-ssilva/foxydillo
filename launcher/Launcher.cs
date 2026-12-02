@@ -12,11 +12,11 @@
 //    "Restart the game" and "Quit the game";
 //  - makes a desktop shortcut on the first start.
 //
-// It only starts foxydillo.exe (beside it) with environment switches; nothing of the title is in
+// It only starts foxydillo-layer.exe (beside it) with environment switches; nothing of the title is in
 // it. Settings: %LOCALAPPDATA%\foxydillo\launcher.ini. Logs: the logs folder beside this program.
 //
 // This is the launcher of the foxydillo fork, an application of its own beside the foxycat's: its own
-// name (Foxydillo.exe, foxydillo.exe), process, window titles, single-instance lock, settings, saves,
+// name (Foxydillo.exe, foxydillo-layer.exe), process, window titles, single-instance lock, settings, saves,
 // cache folder (unless one is chosen) and logs. Nothing here is shared with an install of foxycat.
 //
 // Built by scripts\build-launcher.ps1 with the C# compiler of the .NET Framework that every
@@ -176,7 +176,7 @@ namespace Foxydillo
     // in its page file); past the limit allocations fail and the title stops ("Failed to allocate ...").
     // A page file whose size Windows manages grows as needed: no warning then.
     // Windows 10's own Direct3D 12 refuses the root signatures every translated shader uses (descriptor
-    // heaps indexed directly); foxydillo.exe then loads Microsoft's newer runtime (the D3D12 Agility SDK)
+    // heaps indexed directly); foxydillo-layer.exe then loads Microsoft's newer runtime (the D3D12 Agility SDK)
     // from a D3D12 folder beside it (apps\victory\src\agility.rs). `victory get-d3d12` fetches it.
     static class D3d12Check
     {
@@ -193,7 +193,7 @@ namespace Foxydillo
             catch (Exception) { return false; }
         }
 
-        // True on Windows 10 while D3D12\D3D12Core.dll is not beside foxydillo.exe.
+        // True on Windows 10 while D3D12\D3D12Core.dll is not beside foxydillo-layer.exe.
         public static bool Missing(string here)
         {
             return Windows10() && !File.Exists(Path.Combine(Path.Combine(here, "D3D12"), "D3D12Core.dll"));
@@ -202,7 +202,7 @@ namespace Foxydillo
         public const string Question =
             "This is Windows 10. Its own Direct3D 12 refuses the root signatures the game's translated shaders need, and the game would stop at the start.\n\n" +
             "Microsoft's newer runtime (the D3D12 Agility SDK, D3D12Core.dll) takes them. Download it now from nuget.org (about 20 MB, once)?\n\n" +
-            "It goes into the D3D12 folder beside foxydillo.exe and is kept only when Microsoft signed it. It is Microsoft's, under Microsoft's licence (saved beside it).";
+            "It goes into the D3D12 folder beside foxydillo-layer.exe and is kept only when Microsoft signed it. It is Microsoft's, under Microsoft's licence (saved beside it).";
     }
 
     static class MemoryCheck
@@ -465,7 +465,7 @@ namespace Foxydillo
                         ? new string[] { "Off", "2x (needs DLSS)", "3x (Multi Frame Generation, untested)", "4x (Multi Frame Generation, untested)", "AMD FSR 3, 2x", "Lossless Scaling (start it yourself)" }
                         : new string[] { "Off", "On (RTX 40 or later, needs DLSS)", "AMD FSR 3, 2x", "Lossless Scaling (start it yourself)" },
                     "DLSS Frame Generation: frames between the title's are made by the card (smoother, not more responsive; best from 30 fps up). Needs DLSS on, hardware-accelerated GPU scheduling in Windows, and full screen (in a window it shows no extra frames). 3x and 4x (RTX 50 only) are DLSS Multi Frame Generation, not tested here. " +
-                    "AMD FSR 3: frames between the title's made in the game from its depth and motion vectors, with the picture without the interface (any card; on the Series X profile it needs DLSS upscaling, and choosing it sets DLSS to Balanced). Needs AMD's FidelityFX files (amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_framegeneration_dx12.dll from AMD's FidelityFX SDK, MIT licence) in a fidelityfx folder beside foxydillo.exe. On the development PC: about 27 rendered and 54 shown a second, smoother, but with artefacts where frames differ most at this base rate (rain, hard edges such as binocular and letterbox borders, thin details); with DLSS Quality the whole PC froze after a few minutes of busy play, with Balanced not in 14 minutes. " +
+                    "AMD FSR 3: frames between the title's made in the game from its depth and motion vectors, with the picture without the interface (any card; on the Series X profile it needs DLSS upscaling, and choosing it sets DLSS to Balanced). Needs AMD's FidelityFX files (amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_framegeneration_dx12.dll from AMD's FidelityFX SDK, MIT licence) in a fidelityfx folder beside foxydillo-layer.exe. On the development PC: about 27 rendered and 54 shown a second, smoother, but with artefacts where frames differ most at this base rate (rain, hard edges such as binocular and letterbox borders, thin details); with DLSS Quality the whole PC froze after a few minutes of busy play, with Balanced not in 14 minutes. " +
                     "Lossless Scaling: the game is set up for the Lossless Scaling app's frame generation, which you start yourself (LSFG, X2 or Adaptive, then Scale and click the game): borderless full screen, DLSS Frame Generation off, frames shown at the next refresh. It sees the finished picture, so the interface and small bright details can smear, and it shares the card with the game: on the development PC busy scenes fell to 15 rendered and 30 shown a second. This choice sets the game up as in the one session that did not freeze there (a window, DLSS Balanced, 2.5 GB of the card left to the app, our helper threads at normal priority); with DLSS Quality and full screen two sessions froze the whole PC. " +
                     "Experimental: reports of the title stopping at its first loading with DLSS on: with the 60 fps frame rate (RTX 4090, RTX 5070 Ti), and with 30 fps on a PC whose memory for programs (RAM and page file) was nearly used up (RTX 5070, issue #9)."),
                 new Opt("display", "Display", false, "fullscreen",
@@ -503,7 +503,7 @@ namespace Foxydillo
                 new Opt("build", "Layer build", false, "release",
                     new string[] { "release", "diag" },
                     new string[] { "Release", "Diagnostics (slower; F2 saves the frame)" },
-                    "Diagnostics: for finding faults. Needs foxydillo-diag.exe beside the launcher (built from the source with the diagnostics feature; not in the release). While playing, F2 saves the frame being drawn, with everything needed to look at it later, under %LOCALAPPDATA%\\foxydillo\\captures (several GB each)."),
+                    "Diagnostics: for finding faults. Needs foxydillo-layer-diag.exe beside the launcher (built from the source with the diagnostics feature; not in the release). While playing, F2 saves the frame being drawn, with everything needed to look at it later, under %LOCALAPPDATA%\\foxydillo\\captures (several GB each)."),
                 new Opt("log", "Log", false, "full",
                     new string[] { "full", "warn" },
                     new string[] { "Full (for bug reports)", "Warnings only" },
@@ -551,7 +551,7 @@ namespace Foxydillo
 
         public static readonly string CaptureDir = Path.Combine(Store.Dir, "captures");
 
-        public static bool DiagThere() { return File.Exists(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "foxydillo-diag.exe")); }
+        public static bool DiagThere() { return File.Exists(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "foxydillo-layer-diag.exe")); }
 
         public static bool Diag(Store s) { return s.Get("build", "release") == "diag" && DiagThere(); }
 
@@ -1458,7 +1458,7 @@ namespace Foxydillo
         IntPtr window = IntPtr.Zero;
         bool quitting;
 
-        string Victory { get { return Path.Combine(here, Settings.Diag(store) ? "foxydillo-diag.exe" : "foxydillo.exe"); } }
+        string Victory { get { return Path.Combine(here, Settings.Diag(store) ? "foxydillo-layer-diag.exe" : "foxydillo-layer.exe"); } }
 
         readonly bool playAtOnce;
         readonly bool prepareOnly;
@@ -1586,7 +1586,7 @@ namespace Foxydillo
         {
             if (!File.Exists(Victory))
             {
-                status.Text = "foxydillo.exe is not beside this launcher. Keep the files of the release together.";
+                status.Text = "foxydillo-layer.exe is not beside this launcher. Keep the files of the release together.";
                 return;
             }
             string exe = store.Get("game_exe", "");
@@ -1727,7 +1727,7 @@ namespace Foxydillo
             if (game != null || loading != null) return;
             store.Set("extra", extraBox.Text.Replace("\r", ""));
             store.Save();
-            if (!File.Exists(Victory)) { status.Text = "foxydillo.exe is not beside this launcher."; return; }
+            if (!File.Exists(Victory)) { status.Text = "foxydillo-layer.exe is not beside this launcher."; return; }
             string exe = store.Get("game_exe", "");
             if (exe.Length == 0 || !File.Exists(exe)) { PickGame(); exe = store.Get("game_exe", ""); if (exe.Length == 0 || !File.Exists(exe)) return; }
             string memory = MemoryCheck.Warning();
@@ -1735,7 +1735,7 @@ namespace Foxydillo
             bool fetchD3d12 = D3d12Check.Missing(here);
             if (fetchD3d12 && MessageBox.Show(this, D3d12Check.Question, "Foxydillo", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             {
-                status.Text = "On Windows 10 the game needs Microsoft's Direct3D 12 runtime beside foxydillo.exe.";
+                status.Text = "On Windows 10 the game needs Microsoft's Direct3D 12 runtime beside foxydillo-layer.exe.";
                 return;
             }
             Dictionary<string, string> env = Settings.Environment_(store, card);
@@ -1879,7 +1879,7 @@ namespace Foxydillo
                 };
                 p.OutputDataReceived += on;
                 p.ErrorDataReceived += on;
-                lock (gate) { w.WriteLine("> foxydillo.exe " + arguments); }
+                lock (gate) { w.WriteLine("> foxydillo-layer.exe " + arguments); }
                 p.Start();
                 tool = p;
                 p.BeginOutputReadLine(); p.BeginErrorReadLine();

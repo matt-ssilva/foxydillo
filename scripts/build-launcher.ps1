@@ -1,7 +1,7 @@
 # Builds the launcher (launcher\Launcher.cs) into target\launcher\Foxydillo.exe with the C# compiler of the
 # .NET Framework that Windows 10 and 11 have; nothing to install.
 #   .\scripts\build-launcher.ps1
-#   .\scripts\build-launcher.ps1 -Package     also builds the layer, as foxydillo.exe (profile dist: one optimized unit, x86-64-v3; without this PC's paths in it)
+#   .\scripts\build-launcher.ps1 -Package     also builds the layer, as foxydillo-layer.exe (profile dist: one optimized unit, x86-64-v3; without this PC's paths in it)
 #                                             and puts both, a README.txt and the licence into
 #                                             target\foxhound-windows-x64 and its .zip
 param([switch]$Package)
@@ -30,7 +30,7 @@ if ($Package) {
     Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force $dir | Out-Null
     Copy-Item $exe $dir
-    Copy-Item $victory (Join-Path $dir 'foxydillo.exe')   # this fork's layer has a name of its own (the launcher starts foxydillo.exe)
+    Copy-Item $victory (Join-Path $dir 'foxydillo-layer.exe')   # this fork's layer has a name of its own (the launcher starts foxydillo-layer.exe)
     Copy-Item (Join-Path $repo 'launcher\README.txt') $dir
     Copy-Item (Join-Path $repo 'LICENSE') $dir
     Copy-Item (Join-Path $repo 'THIRD_PARTY_NOTICES.md') $dir

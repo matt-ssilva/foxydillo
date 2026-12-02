@@ -2236,6 +2236,24 @@ impl State {
                         }
                         continue;
                     }
+                    if srv && slot == victory_shader::emit::SLOT_BVT {
+                        // Ours: for each slot of a table, whether its constant
+                        // buffer is read from a host copy (all zeros unless
+                        // `VICTORY_MIRROR_CBV=1`).
+                        match self.heap_bvt(list) {
+                            // SAFETY: an open list; the table lives as long
+                            // as the heap the list holds.
+                            Some(gpu) => unsafe {
+                                if compute {
+                                    l.SetComputeRootShaderResourceView(param, gpu);
+                                } else {
+                                    l.SetGraphicsRootShaderResourceView(param, gpu);
+                                }
+                            },
+                            None => once!("a shader reads constant buffers from host copies without a view heap that has the table"),
+                        }
+                        continue;
+                    }
                     let tabled = srv && crate::pipeline::host::bounded_root_srvs();
                     let Some(&Root::View(address)) = self.roots_ref(compute).get(usize::from(slot))
                     else {
@@ -2606,6 +2624,26 @@ impl State {
         // Tag bit 1 (distinct from `heap_buffers`'s `| 1` and aligned guest pointers).
         if list.first_use(gpu as usize | 2)
             && let Some(buffer) = host.strides_buffer()
+        {
+            list.keep(buffer);
+        }
+        Some(gpu)
+    }
+
+    /// The GPU address of the bound view heap's table of host copies of
+    /// constant buffers (`VICTORY_MIRROR=1`).
+    fn heap_bvt(&self, list: &HostList) -> Option<u64> {
+        let heap = self
+            .heaps
+            .iter()
+            .filter(|&&h| h != 0)
+            .map(|&h| crate::descriptor::heap(h as This))
+            .find(|h| !h.samplers())?;
+        let host = heap.host()?;
+        let gpu = host.bvt_gpu()?;
+        // Tag bit 1 again: the table is another buffer, with an address of its own.
+        if list.first_use(gpu as usize | 2)
+            && let Some(buffer) = host.bvt_buffer()
         {
             list.keep(buffer);
         }
@@ -4856,6 +4894,9 @@ impl State {
             }
             let mut batch = TABLE_BATCH.with(|b| std::mem::take(&mut *b.borrow_mut()));
             batch.clear();
+            let mirror_cbv = crate::descriptor::host::mirror_cbv();
+            let mut last_copy: Option<std::sync::Arc<crate::shadow::Shadow>> = None;
+            let mut last_refresh: Option<(usize, u64, u64)> = None;
             // The whole range: a shader may index past the entries its
             // used-resource list names (descriptor arrays).
             for k in 0..n {
@@ -4942,6 +4983,47 @@ impl State {
                             crate::mirror_stats::made(CONSTANT, CBV);
                             crate::mirror_stats::constant_bytes(u64::from(size));
                             crate::mirror_stats::constant_home(address, u64::from(size));
+                        }
+                        // `VICTORY_MIRROR_CBV=1`: the draw's shaders read it from the
+                        // host copy of the memory it lies in, brought up to date for
+                        // the list; no bytes are copied and no view made.
+                        if mirror_cbv {
+                            let found = match &last_copy {
+                                Some(shadow) if shadow.span().0 <= address
+                                    && address + u64::from(size) <= shadow.span().0 + shadow.span().1 => Some(shadow.clone()),
+                                _ => crate::shadow::find(address, u64::from(size).max(1)),
+                            };
+                            match found {
+                                Some(shadow) if host.mirror_constant(index, &shadow, address, size, &mut batch) => {
+                                    // Whole blocks of 64 KiB, as a root view's: most of a
+                                    // table's constant buffers lie in one or two, and
+                                    // the copy takes only what changed in them.
+                                    const BLOCK: u64 = 1 << 16;
+                                    let (start, len) = shadow.span();
+                                    let lo = (address & !(BLOCK - 1)).max(start);
+                                    let hi = (address + u64::from(size)).div_ceil(BLOCK).saturating_mul(BLOCK).min(start + len);
+                                    let key = (std::sync::Arc::as_ptr(&shadow) as usize, lo, hi);
+                                    if last_refresh != Some(key) {
+                                        shadow.refresh(list, lo, hi - lo);
+                                        last_refresh = Some(key);
+                                    }
+                                    if crate::mirror_stats::on() {
+                                        crate::mirror_stats::mirrored(0);
+                                    }
+                                    last_copy = Some(shadow);
+                                    continue;
+                                }
+                                Some(_) => {
+                                    if crate::mirror_stats::on() {
+                                        crate::mirror_stats::mirrored(2);
+                                    }
+                                }
+                                None => {
+                                    if crate::mirror_stats::on() {
+                                        crate::mirror_stats::mirrored(1);
+                                    }
+                                }
+                            }
                         }
                         let Some((buffer, gpu, to)) = list.scratch_held(u64::from(size)) else {
                             host.make_null_into(index, &mut batch);

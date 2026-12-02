@@ -103,6 +103,13 @@ fn build() -> [u8; 32] {
             bytes.extend_from_slice(b"VICTORY_EARLY_DEPTH=1");
             bytes.push(0);
         }
+        // Likewise whether constant buffers of descriptor tables are read from
+        // the host's copies (`VICTORY_MIRROR=1`).
+        if victory_shader::emit::mirror() {
+            tracing::info!("VICTORY_MIRROR=1: constant buffers of descriptor tables are read from the host's copies where the host has one");
+            bytes.extend_from_slice(b"VICTORY_MIRROR=1");
+            bytes.push(0);
+        }
         // And which clean-up passes ran over the translated code.
         bytes.extend_from_slice(&victory_shader::emit::shader_opt().to_le_bytes());
         bytes

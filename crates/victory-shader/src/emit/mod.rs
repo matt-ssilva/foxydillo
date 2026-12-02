@@ -124,7 +124,7 @@ pub use lower::{host_settings, set_host_max_wave, set_host_nvidia, set_host_rdna
 pub use rect::rect_list_gs;
 pub use shader::{
     MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
-    SLOT_STRIDES_COUNT, SLOT_TABLE_STRIDES, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
+    SLOT_BVT, SLOT_STRIDES_COUNT, SLOT_TABLE_STRIDES, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
     raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
 };
 
@@ -194,6 +194,39 @@ pub fn early_depth() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_EARLY_DEPTH").is_some_and(|v| v == "1"))
+}
+
+/// `VICTORY_MIRROR=1`: a constant buffer a program reads through a descriptor
+/// table is read from the host's copy of the title memory it lies in when the
+/// host says so (`SLOT_BVT`: per view-heap slot, the copy's raw view, the
+/// byte it begins at and its size), and as a constant buffer view where it
+/// does not. Off by default. Part of the translation: the shader cache keys on
+/// it (`victory-gpu`'s does, while it is on).
+pub fn mirror() -> bool {
+    #[cfg(test)]
+    if let Some(on) = tests_mirror::FORCED.with(|f| f.get()) {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_MIRROR").is_some_and(|v| v == "1"))
+}
+
+/// A test's own setting of [`mirror`] (per thread: tests run in parallel).
+#[cfg(test)]
+pub(crate) mod tests_mirror {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(crate) static FORCED: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+
+    /// Runs `f` with [`super::mirror`] `on`.
+    pub(crate) fn with<R>(on: bool, f: impl FnOnce() -> R) -> R {
+        let before = FORCED.with(|c| c.replace(Some(on)));
+        let r = f();
+        FORCED.with(|c| c.set(before));
+        r
+    }
 }
 
 /// What a pixel program gets of its console code's early depth test.

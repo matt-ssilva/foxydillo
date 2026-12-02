@@ -98,6 +98,15 @@ static ENTRY_NANOS: [[AtomicU64; N + 1]; 2] = [ROWT; 2];
 /// Entries of new fresh tables no used-resource list names (filled because they lie in the range), by class.
 static UNNAMED: [AtomicU64; N] = [ZERO; N];
 
+/// Constant buffers of fresh tables with `VICTORY_MIRROR_CBV=1`: made as a host copy's, found in no copy
+/// (made as before), refused by the heap (not a title buffer's copy, run full, out of reach; made as before).
+static MIRRORED: [AtomicU64; 3] = [ZERO; 3];
+
+/// A constant buffer of a fresh table: 0 read from a host copy, 1 no copy found, 2 the heap refused it.
+pub(crate) fn mirrored(kind: usize) {
+    bump(&MIRRORED[kind]);
+}
+
 fn bump(counter: &AtomicU64) {
     counter.fetch_add(1, Relaxed);
 }
@@ -338,6 +347,15 @@ pub(crate) fn log(frames: f64) {
         shown(&made[CONSTANT]),
         shown(&made[NULL]),
     );
+    if crate::descriptor::host::mirror_cbv() {
+        let m = take(&MIRRORED, frames);
+        tracing::info!(
+            "mirror stats (VICTORY_MIRROR_CBV=1), constant buffers of fresh tables per frame: {:.0} read from a host copy, {:.0} found in no copy, {:.0} refused by the heap (both made as before)",
+            m[0],
+            m[1],
+            m[2],
+        );
+    }
     let homes: Vec<[f64; 3]> = HOMES.iter().map(|row| take(row, frames)).collect();
     let bytes = take(&HOME_BYTES, frames);
     let lines: Vec<String> = (1..=4)

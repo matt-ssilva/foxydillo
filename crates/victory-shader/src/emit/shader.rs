@@ -29,6 +29,21 @@ pub const SLOT_STRIDES: u8 = 255;
 /// Kept distinct from [`SLOT_STRIDES`] so the host binds the table without
 /// running the full bindless heap buffer sweep.
 pub const SLOT_TABLE_STRIDES: u8 = 252;
+/// The root SRV `t<SLOT_BVT>` in [`ROOT_CBV_SPACE`] of a shader that reads the
+/// constant buffers of its descriptor tables from the host's copies of title
+/// memory (`VICTORY_MIRROR=1`, [`super::mirror`]): a raw buffer of
+/// [`SLOT_STRIDES_COUNT`] entries of four dwords, entry `i` for view-heap slot
+/// `i` (the dynamic slots the host makes tables of; other slots read 0):
+///
+/// - dword 0: the view-heap slot of a raw view of the copy that holds the
+///   constant buffer; 0: none, read the slot as a constant buffer view;
+/// - dword 1: the byte in that view where the constant buffer begins;
+/// - dword 2: its size in bytes (reads past it give 0, as a constant buffer's);
+/// - dword 3: 0 (room for a stride word).
+///
+/// The host writes dword 0 last and only for slots it owns until the
+/// submission has run; a slot it makes any other way reads 0.
+pub const SLOT_BVT: u8 = 251;
 /// The bits of a [`SLOT_STRIDES`] dword that hold the stride.
 pub const VIEW_STRIDE_BITS: u32 = (1 << 30) - 1;
 /// In a [`SLOT_STRIDES`] dword: a typed buffer view of an integer format

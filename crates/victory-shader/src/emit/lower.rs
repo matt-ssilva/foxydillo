@@ -307,6 +307,10 @@ struct Lower<'a> {
     /// Element strides read from the host's table by heap slot
     /// ([`super::shader::SLOT_STRIDES`]), by block and descriptor load.
     strides: HashMap<(usize, Site, u8), V>,
+    /// The host's entry for a constant buffer of a table
+    /// ([`super::shader::SLOT_BVT`]): copy slot, start, size; by block and
+    /// descriptor load.
+    bvts: HashMap<(usize, Site, u8), [V; 3]>,
     /// Blocks splitting the edge from one IR block to another.
     edges: HashMap<(usize, usize), usize>,
     /// Per IR block: a `done` export is behind every lane entering it.
@@ -2044,6 +2048,7 @@ impl<'a> Lower<'a> {
             },
             handles: HashMap::new(),
             strides: HashMap::new(),
+            bvts: HashMap::new(),
             edges: HashMap::new(),
             exported: vec![false; p.blocks.len()],
             rpo: vec![usize::MAX; p.blocks.len()],
@@ -7078,6 +7083,65 @@ impl<'a> Lower<'a> {
             }
             return Ok(());
         }
+        // A constant buffer of a descriptor table that the host has a copy of
+        // (`VICTORY_MIRROR=1`, `SLOT_BVT`): read as raw bytes from the copy's
+        // view, with the constant buffer's own bounds; where the host says it
+        // has none, as a constant buffer view, as below. Only the load that
+        // fits the slot runs.
+        if super::mirror()
+            && matches!(kind, Some(u) if u.kind == ResourceType::Cbv)
+            && let Some([copy, start, bytes]) = self.bvt_entry(src)?
+        {
+            let zero = self.s.m.i32(0);
+            let mirrored = self.s.m.cmp(self.cur, pred::NE, copy, zero);
+            let at = self.begin_guarded(Some(mirrored));
+            let h = self.s.heap_handle(self.cur, copy, false, false, (11, 0));
+            let mut raw = Vec::new();
+            for k in 0..count {
+                let b = self.cur;
+                let off = self.s.m.i32(4 * k);
+                let a = self.s.m.bin(b, Bin::Add, addr, off);
+                let four = self.s.m.i32(4);
+                let end = self.s.m.bin(b, Bin::Add, a, four);
+                // Past the buffer's size reads zero, as a constant buffer's
+                // reads do (and `end` wrapping around is past it).
+                let below = self.s.m.cmp(b, pred::IULT, a, bytes);
+                let fits = self.s.m.cmp(b, pred::IULE, end, bytes);
+                let inside = self.s.m.bin(b, Bin::And, below, fits);
+                let at_byte = self.s.m.bin(b, Bin::Add, start, a);
+                let mask = self.s.m.i8(1);
+                let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
+                let r = self.s.op(
+                    b,
+                    "rawBufferLoad.f32",
+                    Attr::ReadOnly,
+                    self.s.t.res_ret,
+                    139,
+                    &[h, at_byte, u, mask, al],
+                );
+                let x = self.s.m.extract(b, r, 0);
+                let x = self.as_int(x);
+                let x = self.s.m.select(b, inside, x, zero);
+                raw.push((x, zero));
+            }
+            let raw = self.end_guarded(at, &raw);
+            let other = self.s.m.cmp(self.cur, pred::EQ, copy, zero);
+            let at = self.begin_guarded(Some(other));
+            let h = self.handle(site, src, false, (13, 0x1_0000))?;
+            let mut both = Vec::new();
+            for (k, &r) in raw.iter().enumerate() {
+                let b = self.cur;
+                let off = self.s.m.i32(4 * k as u32);
+                let a = self.s.m.bin(b, Bin::Add, addr, off);
+                let x = self.cbuffer_dword(h, a);
+                both.push((x, r));
+            }
+            let both = self.end_guarded(at, &both);
+            for (k, x) in both.into_iter().enumerate() {
+                self.write(inst, Reg::S(code + k as u8), x, None);
+            }
+            return Ok(());
+        }
         let h = self.handle(site, src, false, (13, 0x1_0000))?;
         let constant = match addr {
             V::Const(_)
@@ -8283,6 +8347,61 @@ impl<'a> Lower<'a> {
         let phi = self.s.m.phi(join, self.s.t.i32);
         self.s.m.set_phi(phi, incoming);
         Ok(phi)
+    }
+
+    /// The host's entry for the constant buffer view `src` names in a
+    /// descriptor table ([`super::shader::SLOT_BVT`]): the view-heap slot of
+    /// the raw view of the host copy that holds it (0: none, read it as a
+    /// constant buffer), the byte in that view where it begins, and its size.
+    /// None for any other source, and for a table entry each lane has its own
+    /// of (a waterfall loop).
+    fn bvt_entry(&mut self, src: &Source) -> Result<Option<[V; 3]>, Why> {
+        let Source::Loaded { load, first } = src else {
+            return Ok(None);
+        };
+        let table = matches!(
+            self.scalar
+                .get(load)
+                .and_then(|a| self.x.native.layout.get(a.param))
+                .map(|p| p.root),
+            Some(RootType::Table)
+        );
+        if !table || self.x.res.waterfall.loads.contains(load) {
+            return Ok(None);
+        }
+        let key = (self.cur, *load, *first);
+        if let Some(&v) = self.bvts.get(&key) {
+            return Ok(Some(v));
+        }
+        let c = self.cur;
+        let slot = self.heap_index(*load, *first, false)?;
+        // Inside the table whatever the index (lanes that do not run compute
+        // one too): a root view has no bounds of its own.
+        let last = self.s.m.i32(super::shader::SLOT_STRIDES_COUNT - 1);
+        let i32t = self.s.t.i32;
+        let slot = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[slot, last]);
+        self.s.m.tag(slot, Tag::Clamp);
+        let four = self.s.m.i32(4);
+        let byte = self.s.m.bin(c, Bin::Shl, slot, four);
+        let h = self.s.root_srv_handle(super::shader::SLOT_BVT);
+        let iu = self.s.m.undef(i32t);
+        let mask = self.s.m.i8(7);
+        let align = self.s.m.i32(4);
+        let r = self.s.op(
+            c,
+            "rawBufferLoad.f32",
+            Attr::ReadOnly,
+            self.s.t.res_ret,
+            139,
+            &[h, byte, iu, mask, align],
+        );
+        let mut entry = [byte; 3];
+        for (k, e) in entry.iter_mut().enumerate() {
+            let f = self.s.m.extract(c, r, k as u32);
+            *e = self.as_int(f);
+        }
+        self.bvts.insert(key, entry);
+        Ok(Some(entry))
     }
 
     /// The bytes per element of the buffer view `src` names, if the program
@@ -13887,6 +14006,89 @@ mod tests {
             vec![buffer],
         )
         .map(|_| ())
+    }
+
+    /// A one-thread compute program that loads a constant buffer from the
+    /// first entry of the table at s4 (`s_buffer_load_dword{,x4}` at byte
+    /// 0x10) and stores what it read through the raw UAV of the second.
+    fn reads_table_constant_buffer(wide: bool) -> Result<Lowered, crate::ShaderError> {
+        let load = if wide { 0x0A } else { 0x08 };
+        let words = vec![
+            0xBE85_0380, // s_mov_b32 s5, 0
+            0xF408_0202,
+            0xFA00_0000, // s_load_dwordx4 s[8:11], s[4:5], 0
+            0xF408_0302,
+            0xFA00_0010, // s_load_dwordx4 s[12:15], s[4:5], 0x10
+            0xF400_0000 | load << 18 | 16 << 6 | 4,
+            0xFA00_0010, // s_buffer_load_dword{,x4} s16.., s[8:11], 0x10
+            0xBF8C_007F, // s_waitcnt 0
+            0x7E02_0210, // v_mov_b32 v1, s16
+            0xE070_0000, // buffer_store_dword v1, off, s[12:15], 0
+            0x8003_0100,
+            S_ENDPGM,
+        ];
+        let used = |kind, table_offset_dwords| UsedResource {
+            kind,
+            root: RootType::Table,
+            table_offset_dwords,
+            lower_bound: 0,
+            stride: 0,
+            dwords: 4,
+            user_data: 4,
+            slot: 1,
+        };
+        let constants = RootParam {
+            sgprs: 4,
+            ..root(RootType::Constants, 0, 0)
+        };
+        lower_with(
+            &words,
+            vec![constants, root(RootType::Table, 4, 1)],
+            vec![used(ResourceType::Cbv, 0), used(ResourceType::Uav, 4)],
+        )
+    }
+
+    #[test]
+    fn a_constant_buffer_of_a_table_reads_the_hosts_copy_only_under_mirror() {
+        for wide in [false, true] {
+            let off = crate::emit::tests_mirror::with(false, || reads_table_constant_buffer(wide))
+                .unwrap();
+            assert!(
+                !off.root_srvs.contains(&crate::emit::SLOT_BVT),
+                "without VICTORY_MIRROR the shader must not know the host's table"
+            );
+            let on = crate::emit::tests_mirror::with(true, || reads_table_constant_buffer(wide))
+                .unwrap();
+            assert!(
+                on.root_srvs.contains(&crate::emit::SLOT_BVT),
+                "with VICTORY_MIRROR it reads the host's table (wide: {wide})"
+            );
+            assert!(on.dxil.len() > off.dxil.len());
+            // With the system's validator (dxil.dll) where there is one.
+            #[cfg(windows)]
+            match crate::emit::validator::Validator::load(
+                crate::emit::validator::Validator::default_path().as_deref(),
+            ) {
+                Ok(mut v) => {
+                    for dxil in [&off.dxil, &on.dxil] {
+                        let mut copy = dxil.clone();
+                        v.validate(&mut copy).expect("DXIL validation failed");
+                    }
+                    eprintln!("DXIL validated by dxil.dll (wide: {wide})");
+                }
+                Err(why) => {
+                    assert!(
+                        std::env::var_os("VICTORY_REQUIRE_VALIDATOR").is_none(),
+                        "no validator: {why}"
+                    );
+                    eprintln!("no dxil.dll, DXIL not validated: {why}");
+                }
+            }
+            if let Ok(dir) = std::env::var("VICTORY_DUMP_DXIL") {
+                let _ = std::fs::write(format!("{dir}/mirror-off-{wide}.dxil"), &off.dxil);
+                let _ = std::fs::write(format!("{dir}/mirror-on-{wide}.dxil"), &on.dxil);
+            }
+        }
     }
 
     #[test]

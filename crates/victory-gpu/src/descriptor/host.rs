@@ -123,6 +123,50 @@ impl Made {
 
 static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// `VICTORY_MIRROR_CBV=1` (with `VICTORY_MIRROR=1` for the programs): the
+/// constant buffers of the descriptor tables a draw makes afresh are read by
+/// its shaders from the host copy of the title memory they lie in
+/// ([`HostHeap::mirror_constant`]), where there is one, not copied to upload
+/// memory for each draw and shown by a constant buffer view of their own. Off
+/// by default: the programs read the host's table of entries
+/// (`SLOT_BVT`) either way, and it is all zeros.
+pub(crate) fn mirror_cbv() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        victory_shader::emit::mirror() && std::env::var_os("VICTORY_MIRROR_CBV").is_some_and(|v| v == "1")
+    })
+}
+
+/// How many host copies a heap makes views of for its constant buffers
+/// (`VICTORY_MIRROR_COPIES`, at most 4,095); a constant buffer in another
+/// is made as before.
+fn copy_views() -> u32 {
+    static MOST: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| {
+        std::env::var("VICTORY_MIRROR_COPIES")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(1023)
+            .clamp(1, 4095)
+    })
+}
+
+/// The host copies a view heap's tables read constant buffers from: a run of
+/// slots held for the heap's life, each a raw view of one copy's buffer.
+#[derive(Default)]
+struct Copies {
+    /// The first slot of the run, once it is made.
+    base: Option<u32>,
+    /// The copies, in the order of their slots: held, so that what the
+    /// views show lives as long as the heap does.
+    held: Vec<std::sync::Arc<crate::shadow::Shadow>>,
+    /// By the copy's own number: its slot, and the bytes of its buffer the
+    /// view covers (0, no slot: this copy is not read this way).
+    index: std::collections::HashMap<u64, (u32, u64)>,
+    /// Whether the run is full (told once).
+    full: bool,
+}
+
 pub(crate) struct HostHeap {
     /// Identity of this host heap instance, checked by [`release`] so a stale
     /// list resetting after a title heap was replaced at the same address does
@@ -196,6 +240,15 @@ pub(crate) struct HostHeap {
     /// (`victory_shader::emit::SLOT_STRIDES`): an upload buffer of
     /// `SLOT_STRIDES_COUNT` dwords, its GPU address and its mapping.
     strides: Option<(ID3D12Resource, u64, usize)>,
+    /// View heaps, with `VICTORY_MIRROR=1`: 16 bytes for each slot, which tell a
+    /// program that the constant buffer a table's slot stands for is read from
+    /// a host copy of title memory (`victory_shader::emit::SLOT_BVT`): an
+    /// upload buffer of `SLOT_STRIDES_COUNT` entries, its GPU address and its
+    /// mapping. Zeros (made so, and written so wherever a slot is made any
+    /// other way): the slot is a constant buffer view.
+    bvt: Option<(ID3D12Resource, u64, usize)>,
+    /// The raw views of the host copies those entries name ([`Copies`]).
+    copies: Mutex<Copies>,
     /// Title slots holding buffer views. Such a view gets its host slot
     /// (and its memory a host copy) only when something reads it: a draw
     /// through a table, or [`HostHeap::buffer_slots`] for shaders that pick
@@ -2405,6 +2458,19 @@ impl HostHeap {
                 Some((buffer, gpu, data as usize))
             })
             .flatten();
+        let bvt = (!sampler && victory_shader::emit::mirror())
+            .then(|| {
+                let bytes = u64::from(victory_shader::emit::SLOT_STRIDES_COUNT) * 16;
+                let (buffer, data) = host.upload_buffer(bytes)?;
+                // SAFETY: the buffer's whole mapping; a live buffer.
+                let gpu = unsafe {
+                    std::ptr::write_bytes(data, 0, bytes as usize);
+                    buffer.GetGPUVirtualAddress()
+                };
+                crate::host::name(&buffer, || "host copies of constant buffers by view heap slot".to_owned());
+                Some((buffer, gpu, data as usize))
+            })
+            .flatten();
         let marks = std::sync::Arc::new(QueueMarks::new(if sampler { 0 } else { count as usize }));
         let h = HostHeap {
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -2432,6 +2498,8 @@ impl HostHeap {
             free: std::sync::atomic::AtomicU32::new(extra),
             too_long: std::sync::atomic::AtomicU32::new(u32::MAX),
             strides,
+            bvt,
+            copies: Mutex::default(),
             buffers: Slots::new(count as usize),
             changed: Slots::new(count as usize),
             textures: Mutex::new(TextureQueue::with_marks(marks.clone())),
@@ -2657,6 +2725,17 @@ impl HostHeap {
     /// The table's buffer, for a list to hold.
     pub(crate) fn strides_buffer(&self) -> Option<&ID3D12Resource> {
         self.strides.as_ref().map(|s| &s.0)
+    }
+
+    /// The GPU address of the table of host copies of constant buffers by slot
+    /// (view heaps, `VICTORY_MIRROR=1`).
+    pub(crate) fn bvt_gpu(&self) -> Option<u64> {
+        self.bvt.as_ref().map(|s| s.1)
+    }
+
+    /// The table's buffer, for a list to hold.
+    pub(crate) fn bvt_buffer(&self) -> Option<&ID3D12Resource> {
+        self.bvt.as_ref().map(|s| &s.0)
     }
 
     /// Up to `max` title slots whose texture view is due at `frame`, each
@@ -3860,6 +3939,16 @@ impl HostHeap {
             // dynamic slots are exclusively owned until submission finishes).
             unsafe { (*data as *mut u32).add(index as usize).write_volatile(word) };
         }
+        // A slot made any other way than as a host copy's constant buffer
+        // (below) is no longer one.
+        if let Some((_, _, data)) = &self.bvt
+            && index < victory_shader::emit::SLOT_STRIDES_COUNT
+            && mirror_cbv()
+        {
+            // SAFETY: inside the mapping, as above: the entry's first dword
+            // says whether the others are read.
+            unsafe { (*data as *mut u32).add(index as usize * 4).write_volatile(0) };
+        }
     }
 
     /// Identity of this host heap instance (see [`release`]).
@@ -4268,6 +4357,108 @@ impl HostHeap {
         self.clear_twin(index);
         self.write_stride(index, 0);
         self.keep(index, None);
+    }
+
+    /// The slot of the raw view of `shadow`'s buffer in this heap's run of
+    /// copies (the first ask for a copy makes it), and the bytes of the buffer
+    /// that the view and a 32-bit offset reach. `None`: the copy is not read
+    /// this way (it is no title buffer's, or the run is full).
+    fn copy_view(&self, shadow: &std::sync::Arc<crate::shadow::Shadow>) -> Option<(u32, u64)> {
+        let mut copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&(slot, covered)) = copies.index.get(&shadow.id()) {
+            return Some((slot, covered));
+        }
+        // Only a title buffer's copy is held: a window of title memory outside
+        // buffers is let go when nothing holds it, and the run would.
+        let (start, _) = shadow.span();
+        crate::shadow::in_buffer(start, 1)?;
+        let most = copy_views();
+        if copies.full || copies.held.len() as u32 >= most {
+            if !copies.full {
+                copies.full = true;
+                tracing::warn!(most, "VICTORY_MIRROR_CBV: the run of host copies is full: constant buffers in other copies are made as before");
+            }
+            return None;
+        }
+        let base = match copies.base {
+            Some(base) => base,
+            None => {
+                // Held for the heap's life, not given back with a list's slots.
+                let Some(base) = self.dynamic(most) else {
+                    copies.full = true;
+                    tracing::warn!(most, "VICTORY_MIRROR_CBV: no room for the run of host copies: constant buffers are made as before");
+                    return None;
+                };
+                // Every slot of the run: a number shows no view of another kind.
+                for n in 0..most {
+                    self.null_raw_at(base + n);
+                }
+                copies.base = Some(base);
+                base
+            }
+        };
+        let slot = base + copies.held.len() as u32;
+        let width = shadow.width();
+        self.raw_at(slot, &shadow.buffer, 0, width);
+        let covered = width.min(u64::from(u32::MAX));
+        if copies.held.len() < 48 {
+            tracing::info!(
+                slot,
+                start = format_args!("{start:#x}"),
+                mb = width >> 20,
+                carded = shadow.carded(),
+                in_place = shadow.in_place(),
+                "VICTORY_MIRROR_CBV: constant buffers are read from a host copy"
+            );
+        }
+        copies.held.push(shadow.clone());
+        copies.index.insert(shadow.id(), (slot, covered));
+        Some((slot, covered))
+    }
+
+    /// Makes dynamic slot `index` the constant buffer of `size` bytes at title
+    /// address `address`, which lies in `shadow` (a title buffer's host copy),
+    /// for programs that read it from the copy (`VICTORY_MIRROR_CBV=1`): no
+    /// view is made, the program finds the copy's raw view and the bytes the
+    /// buffer begins at in the entry of the slot (`SLOT_BVT`). The caller
+    /// brings the copy up to date. Whether it was made so; if not nothing
+    /// changed and the slot is to be made as any other.
+    pub(crate) fn mirror_constant(
+        &self,
+        index: u32,
+        shadow: &std::sync::Arc<crate::shadow::Shadow>,
+        address: u64,
+        size: u32,
+        batch: &mut TableBatch,
+    ) -> bool {
+        let Some((_, _, bvt)) = &self.bvt else { return false };
+        if size == 0 || index >= victory_shader::emit::SLOT_STRIDES_COUNT {
+            return false;
+        }
+        let Some((view, covered)) = self.copy_view(shadow) else { return false };
+        let at = shadow.offset(address);
+        if at + u64::from(size) > covered {
+            return false;
+        }
+        // What the slot showed before is let go once nothing running reads it;
+        // it shows nothing of its own now.
+        if let Some(old) = self.replace_kept_ref(index, None) {
+            batch.retired.push(old);
+        }
+        self.clear_twin(index);
+        // (Also zeroes the entry's first dword, which is written last.)
+        self.write_stride(index, 0);
+        // SAFETY: inside the mapping; shaders read it only after the
+        // submission that follows, and dynamic slots are exclusively owned
+        // until it finishes.
+        unsafe {
+            let entry = (*bvt as *mut u32).add(index as usize * 4);
+            entry.add(1).write_volatile(at as u32);
+            entry.add(2).write_volatile(size);
+            entry.add(3).write_volatile(0);
+            entry.write_volatile(view);
+        }
+        true
     }
 
     /// The shader-visible handle of slot `index`.

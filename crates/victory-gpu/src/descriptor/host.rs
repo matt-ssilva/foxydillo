@@ -4888,6 +4888,56 @@ pub(crate) fn buffer_range(view: &View) -> Option<(u64, u64)> {
     ))
 }
 
+/// Which kind of access a view is, for the counts of `VICTORY_MIRROR_STATS`
+/// (`crate::mirror_stats`): 0 a constant buffer, 1 a raw buffer, 2 a structured buffer, 3 a typed buffer (or a view with the
+/// resource's own description), 4 an unordered access view of a buffer, 5 a texture, 6 other.
+pub(crate) fn mirror_class(view: &View) -> usize {
+    let srv = |words: &[u32; 10]| {
+        let desc = srv_desc(words);
+        // SAFETY: a buffer view's union member.
+        let buffer = unsafe { desc.Anonymous.Buffer };
+        if buffer.StructureByteStride > 0 {
+            2
+        } else if buffer.Flags.0 & D3D12_BUFFER_SRV_FLAG_RAW.0 != 0 {
+            1
+        } else {
+            3
+        }
+    };
+    match view {
+        View::Constant(..) => 0,
+        View::Sampler(_) | View::ConsoleSampler(_) => 6,
+        View::Shader(r, desc) => {
+            if crate::resource::buffer_bytes(*r as crate::object::This).is_none() {
+                5
+            } else {
+                desc.as_ref().map_or(3, srv)
+            }
+        }
+        View::Placed(false, resource, desc) => {
+            if resource[0] != 1 {
+                5
+            } else {
+                desc[..10].try_into().map_or(3, |words: [u32; 10]| srv(&words))
+            }
+        }
+        View::Unordered(r, _, _) => {
+            if crate::resource::buffer_bytes(*r as crate::object::This).is_none() {
+                5
+            } else {
+                4
+            }
+        }
+        View::Placed(true, resource, _) => {
+            if resource[0] != 1 {
+                5
+            } else {
+                4
+            }
+        }
+    }
+}
+
 /// The address a shader finds in a descriptor of title memory: where a
 /// buffer view starts, or the ray-tracing structure of a structure's view
 /// (no resource: the view's description holds the address, and the shader

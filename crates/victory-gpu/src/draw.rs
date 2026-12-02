@@ -4644,6 +4644,12 @@ impl State {
             return;
         };
         if let Some(view) = host.mirror(index, handle, true) {
+            if crate::mirror_stats::on() {
+                crate::mirror_stats::entry(
+                    crate::mirror_stats::DIRECT,
+                    crate::mirror_stats::class_of(Some(&view), false),
+                );
+            }
             readable(list, u.kind, &view);
             // Up to date by this draw: not the texture pass's to make.
             if crate::descriptor::host::is_texture_view(&view) {
@@ -4675,22 +4681,30 @@ impl State {
         let selected_slot = |mask: &[u64; 4], slot: u8| mask[usize::from(slot / 64)] & (1u64 << (slot % 64)) != 0;
         for group in &plan.groups {
             let slot = group.slot;
-            let needs_snapshot = group.has_cbv
-                || match self.roots_ref(compute).get(usize::from(slot)) {
-                    Some(&Root::Table(table)) => self.heap_of(table).is_some_and(|heap| {
-                        heap.host()
-                            .is_some_and(|host| group.needs_snapshot(heap, host.count(), table))
-                    }),
-                    _ => false,
-                };
+            let span = || match self.roots_ref(compute).get(usize::from(slot)) {
+                Some(&Root::Table(table)) => self.heap_of(table).is_some_and(|heap| {
+                    heap.host()
+                        .is_some_and(|host| group.needs_snapshot(heap, host.count(), table))
+                }),
+                _ => false,
+            };
+            let needs_snapshot = group.has_cbv || span();
+            if crate::mirror_stats::on() {
+                // (For the count only: the span check, which a constant buffer makes unneeded.)
+                let span = if group.has_cbv { span() } else { needs_snapshot };
+                crate::mirror_stats::group(needs_snapshot, group.has_cbv, span);
+            }
             if needs_snapshot {
                 fresh[usize::from(slot / 64)] |= 1u64 << (slot % 64);
             }
         }
-        for &(g, e) in &plan.direct {
-            let group = &plan.groups[g];
-            if !selected_slot(&fresh, group.slot) {
-                self.table_entry(list, &group.entries[e], compute);
+        {
+            let _timer = crate::mirror_stats::Timer::start(crate::mirror_stats::DIRECT);
+            for &(g, e) in &plan.direct {
+                let group = &plan.groups[g];
+                if !selected_slot(&fresh, group.slot) {
+                    self.table_entry(list, &group.entries[e], compute);
+                }
             }
         }
         let mut made = Few::default();
@@ -4699,6 +4713,7 @@ impl State {
             if !selected_slot(&fresh, slot) {
                 continue;
             }
+            let _timer = crate::mirror_stats::Timer::start(crate::mirror_stats::FRESH);
             let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(slot)) else {
                 continue;
             };
@@ -4759,11 +4774,17 @@ impl State {
                 // list changed since: nothing to do again.
                 let once = ready_once() && selected.is_empty() && !group.has_uav;
                 if once && let Some(depth) = known.find_ready(list.epoch(), &reader) {
+                    if crate::mirror_stats::on() {
+                        crate::mirror_stats::fresh(1);
+                    }
                     if depth {
                         TESTED_DEPTH.set((reader.tested_depth, true));
                     }
                     made.push((slot, first * 32));
                     continue;
+                }
+                if crate::mirror_stats::on() {
+                    crate::mirror_stats::fresh(2);
                 }
                 let depth_before = TESTED_DEPTH.get();
                 TESTED_DEPTH.set((depth_before.0, false));
@@ -4804,6 +4825,10 @@ impl State {
                 continue;
             };
             self.fresh_tables.insert(key, FreshTable { first, epoch: 0, ready: Vec::new() });
+            if crate::mirror_stats::on() {
+                crate::mirror_stats::fresh(0);
+                crate::mirror_stats::range(n, entries.len());
+            }
             self.dynamic
                 .push((std::ptr::from_ref(heap) as usize, host.id(), first, n));
             // The title's own slots of this table: what the draw reads of
@@ -4860,6 +4885,12 @@ impl State {
                     let kind = used
                         .map(|u| u.kind)
                         .or_else(|| in_selected.then_some(listed.kind).flatten());
+                    if crate::mirror_stats::on() {
+                        let constant = kind == Some(ResourceType::Cbv);
+                        let class = crate::mirror_stats::class_of(view.as_ref(), constant);
+                        crate::mirror_stats::entry(crate::mirror_stats::FRESH, class);
+                        crate::mirror_stats::made(crate::mirror_stats::LISTED, class);
+                    }
                     let was = (listed.ready, listed.tabled);
                     if let Some(kind) = kind {
                         if kind == ResourceType::Srv && listed.ready.0 == epoch && listed.ready.1 == tested_before.0 {
@@ -4900,6 +4931,13 @@ impl State {
                 }
                 match crate::descriptor::view(table + u64::from(k) * 32) {
                     Some(View::Constant(address, size)) => {
+                        if crate::mirror_stats::on() {
+                            use crate::mirror_stats::{CBV, CONSTANT, FRESH};
+                            crate::mirror_stats::entry(FRESH, CBV);
+                            crate::mirror_stats::made(CONSTANT, CBV);
+                            crate::mirror_stats::constant_bytes(u64::from(size));
+                            crate::mirror_stats::constant_home(address, u64::from(size));
+                        }
                         let Some((buffer, gpu, to)) = list.scratch_held(u64::from(size)) else {
                             host.make_null_into(index, &mut batch);
                             continue;
@@ -4909,6 +4947,11 @@ impl State {
                         host.constant_at_into(index, &buffer, gpu, size, &mut batch);
                     }
                     Some(view) => {
+                        if crate::mirror_stats::on() {
+                            let class = crate::mirror_stats::class_of(Some(&view), false);
+                            crate::mirror_stats::entry(crate::mirror_stats::FRESH, class);
+                            crate::mirror_stats::made(crate::mirror_stats::CREATED, class);
+                        }
                         host.make_at_into(index, &view, &mut batch);
                         let kind = used.map(|u| u.kind).or_else(|| {
                             in_selected.then(|| view_kind(&view)).flatten()
@@ -4931,6 +4974,10 @@ impl State {
                         }
                     }
                     None => {
+                        if crate::mirror_stats::on() {
+                            use crate::mirror_stats::{NULL, OTHER};
+                            crate::mirror_stats::made(NULL, OTHER);
+                        }
                         host.make_null_into(index, &mut batch);
                         if used.is_some() {
                             once!(slot, "a table entry without a view");
@@ -5978,7 +6025,12 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
     let view = placed.as_ref().unwrap_or(view);
     // Buffer views read title memory: their range is copied at submission;
     // what shaders write through unordered access goes back to it after.
-    if let Some((shadow, address, len)) = crate::descriptor::host::buffer_copy(view) {
+    let found = crate::descriptor::host::buffer_copy(view);
+    if crate::mirror_stats::on() {
+        let home = found.as_ref().map(|(shadow, _, len)| (shadow.carded(), *len));
+        crate::mirror_stats::home(view, home);
+    }
+    if let Some((shadow, address, len)) = found {
         shadow.refresh(list, address, len);
         if kind == ResourceType::Uav {
             // A shader that cannot store to buffers leaves the range as

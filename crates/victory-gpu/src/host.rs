@@ -4690,6 +4690,7 @@ fn late_line(frames: f64) {
     }
     crate::port::log(frames);
     crate::picked::log(frames);
+    crate::mirror_stats::log(frames);
     #[cfg(feature = "diagnostics")]
     log_blame(frames);
     if late_exact() {

@@ -58,6 +58,8 @@ pub mod list;
 pub mod object;
 pub mod pipeline;
 #[cfg(windows)]
+mod mirror_stats;
+#[cfg(windows)]
 mod picked;
 #[cfg(windows)]
 mod pool;

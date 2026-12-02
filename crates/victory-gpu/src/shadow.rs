@@ -711,7 +711,23 @@ pub(crate) fn card_dirty(sent_as: u64) -> Vec<(Arc<Shadow>, Vec<(usize, usize)>)
             out.push((shadow, ranges));
         }
     }
+    if crate::mirror_stats::on() {
+        crate::mirror_stats::card_sent(&out);
+    }
     out
+}
+
+/// For `VICTORY_MIRROR_STATS`: the copies there are (and their bytes), and those of them in the
+/// card's memory (with theirs).
+pub(crate) fn mirror_census() -> (u64, u64, u64, u64) {
+    let carded = CARDED.lock().unwrap_or_else(|e| e.into_inner());
+    let carded: Vec<Arc<Shadow>> = carded.iter().filter_map(std::sync::Weak::upgrade).collect();
+    (
+        LIVE[0].load(Ordering::Relaxed),
+        LIVE[1].load(Ordering::Relaxed),
+        carded.len() as u64,
+        carded.iter().map(|s| s.len).sum(),
+    )
 }
 
 /// Diagnostics (`crate::host::upcheck`, nothing in the air): copies whose

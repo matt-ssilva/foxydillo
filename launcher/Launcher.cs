@@ -12,8 +12,12 @@
 //    "Restart the game" and "Quit the game";
 //  - makes a desktop shortcut on the first start.
 //
-// It only starts victory.exe (beside it) with environment switches; nothing of the title is in
-// it. Settings: %LOCALAPPDATA%\foxhound\launcher.ini. Logs: %LOCALAPPDATA%\foxhound\logs.
+// It only starts foxydillo.exe (beside it) with environment switches; nothing of the title is in
+// it. Settings: %LOCALAPPDATA%\foxydillo\launcher.ini. Logs: the logs folder beside this program.
+//
+// This is the launcher of the foxydillo fork, an application of its own beside the foxycat's: its own
+// name (Foxydillo.exe, foxydillo.exe), process, window titles, single-instance lock, settings, saves,
+// cache folder (unless one is chosen) and logs. Nothing here is shared with an install of foxycat.
 //
 // Built by scripts\build-launcher.ps1 with the C# compiler of the .NET Framework that every
 // Windows 10/11 has (C# 5: no newer syntax here).
@@ -31,15 +35,15 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("Foxhound launcher")]
-[assembly: AssemblyProduct("Foxhound")]
-[assembly: AssemblyDescription("Settings and start for the foxhound layer")]
+[assembly: AssemblyTitle("Foxydillo launcher")]
+[assembly: AssemblyProduct("Foxydillo")]
+[assembly: AssemblyDescription("Settings and start for the foxydillo layer")]
 [assembly: AssemblyCompany("readmet3xt-lab")]
 [assembly: AssemblyCopyright("GPL-3.0-or-later")]
 [assembly: AssemblyVersion("0.8.2.0")]
 [assembly: AssemblyFileVersion("0.8.2.0")]
 
-namespace Foxhound
+namespace Foxydillo
 {
     // The launcher reads no keys, changes no other program's window and starts no system tools: the
     // game's own window tells it of F1 and F2 (VICTORY_LAUNCHER_KEYS) and takes its display mode itself
@@ -108,8 +112,9 @@ namespace Foxhound
     // launcher.ini: key=value lines; in a value a line break is written as \n, a backslash as two.
     class Store
     {
-        public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "foxhound");
-        public static readonly string LogDir = Path.Combine(Dir, "logs");
+        public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "foxydillo");
+        // The logs are in a folder of their own beside the program (the same folder as the game's own log).
+        public static readonly string LogDir = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "logs");
         readonly Dictionary<string, string> values = new Dictionary<string, string>();
         static string File_ { get { return Path.Combine(Dir, "launcher.ini"); } }
 
@@ -171,7 +176,7 @@ namespace Foxhound
     // in its page file); past the limit allocations fail and the title stops ("Failed to allocate ...").
     // A page file whose size Windows manages grows as needed: no warning then.
     // Windows 10's own Direct3D 12 refuses the root signatures every translated shader uses (descriptor
-    // heaps indexed directly); victory.exe then loads Microsoft's newer runtime (the D3D12 Agility SDK)
+    // heaps indexed directly); foxydillo.exe then loads Microsoft's newer runtime (the D3D12 Agility SDK)
     // from a D3D12 folder beside it (apps\victory\src\agility.rs). `victory get-d3d12` fetches it.
     static class D3d12Check
     {
@@ -188,7 +193,7 @@ namespace Foxhound
             catch (Exception) { return false; }
         }
 
-        // True on Windows 10 while D3D12\D3D12Core.dll is not beside victory.exe.
+        // True on Windows 10 while D3D12\D3D12Core.dll is not beside foxydillo.exe.
         public static bool Missing(string here)
         {
             return Windows10() && !File.Exists(Path.Combine(Path.Combine(here, "D3D12"), "D3D12Core.dll"));
@@ -197,7 +202,7 @@ namespace Foxhound
         public const string Question =
             "This is Windows 10. Its own Direct3D 12 refuses the root signatures the game's translated shaders need, and the game would stop at the start.\n\n" +
             "Microsoft's newer runtime (the D3D12 Agility SDK, D3D12Core.dll) takes them. Download it now from nuget.org (about 20 MB, once)?\n\n" +
-            "It goes into the D3D12 folder beside victory.exe and is kept only when Microsoft signed it. It is Microsoft's, under Microsoft's licence (saved beside it).";
+            "It goes into the D3D12 folder beside foxydillo.exe and is kept only when Microsoft signed it. It is Microsoft's, under Microsoft's licence (saved beside it).";
     }
 
     static class MemoryCheck
@@ -460,7 +465,7 @@ namespace Foxhound
                         ? new string[] { "Off", "2x (needs DLSS)", "3x (Multi Frame Generation, untested)", "4x (Multi Frame Generation, untested)", "AMD FSR 3, 2x", "Lossless Scaling (start it yourself)" }
                         : new string[] { "Off", "On (RTX 40 or later, needs DLSS)", "AMD FSR 3, 2x", "Lossless Scaling (start it yourself)" },
                     "DLSS Frame Generation: frames between the title's are made by the card (smoother, not more responsive; best from 30 fps up). Needs DLSS on, hardware-accelerated GPU scheduling in Windows, and full screen (in a window it shows no extra frames). 3x and 4x (RTX 50 only) are DLSS Multi Frame Generation, not tested here. " +
-                    "AMD FSR 3: frames between the title's made in the game from its depth and motion vectors, with the picture without the interface (any card; on the Series X profile it needs DLSS upscaling, and choosing it sets DLSS to Balanced). Needs AMD's FidelityFX files (amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_framegeneration_dx12.dll from AMD's FidelityFX SDK, MIT licence) in a fidelityfx folder beside victory.exe. On the development PC: about 27 rendered and 54 shown a second, smoother, but with artefacts where frames differ most at this base rate (rain, hard edges such as binocular and letterbox borders, thin details); with DLSS Quality the whole PC froze after a few minutes of busy play, with Balanced not in 14 minutes. " +
+                    "AMD FSR 3: frames between the title's made in the game from its depth and motion vectors, with the picture without the interface (any card; on the Series X profile it needs DLSS upscaling, and choosing it sets DLSS to Balanced). Needs AMD's FidelityFX files (amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_framegeneration_dx12.dll from AMD's FidelityFX SDK, MIT licence) in a fidelityfx folder beside foxydillo.exe. On the development PC: about 27 rendered and 54 shown a second, smoother, but with artefacts where frames differ most at this base rate (rain, hard edges such as binocular and letterbox borders, thin details); with DLSS Quality the whole PC froze after a few minutes of busy play, with Balanced not in 14 minutes. " +
                     "Lossless Scaling: the game is set up for the Lossless Scaling app's frame generation, which you start yourself (LSFG, X2 or Adaptive, then Scale and click the game): borderless full screen, DLSS Frame Generation off, frames shown at the next refresh. It sees the finished picture, so the interface and small bright details can smear, and it shares the card with the game: on the development PC busy scenes fell to 15 rendered and 30 shown a second. This choice sets the game up as in the one session that did not freeze there (a window, DLSS Balanced, 2.5 GB of the card left to the app, our helper threads at normal priority); with DLSS Quality and full screen two sessions froze the whole PC. " +
                     "Experimental: reports of the title stopping at its first loading with DLSS on: with the 60 fps frame rate (RTX 4090, RTX 5070 Ti), and with 30 fps on a PC whose memory for programs (RAM and page file) was nearly used up (RTX 5070, issue #9)."),
                 new Opt("display", "Display", false, "fullscreen",
@@ -490,7 +495,7 @@ namespace Foxhound
                 new Opt("profile", "Profile", false, "1",
                     new string[] { "1", "2", "3", "4" },
                     new string[] { "Profile 1 (the saves so far)", "Profile 2", "Profile 3", "Profile 4" },
-                    "Separate players on one PC: each profile has its own saves and game settings (a data folder of its own under %LOCALAPPDATA%\victory), and its own name in the game (Player, Player 2, ...). Profile 1 is the folder every earlier version used."),
+                    "Separate players on one PC: each profile has its own saves and game settings (a data folder of its own under %LOCALAPPDATA%\foxydillo), and its own name in the game (Player, Player 2, ...). Profile 1 is the folder every earlier version used."),
                 new Opt("priority", "Process priority", true, "normal",
                     new string[] { "normal", "above", "high" },
                     new string[] { "Normal", "Above normal", "High" },
@@ -498,7 +503,7 @@ namespace Foxhound
                 new Opt("build", "Layer build", false, "release",
                     new string[] { "release", "diag" },
                     new string[] { "Release", "Diagnostics (slower; F2 saves the frame)" },
-                    "Diagnostics: for finding faults. Needs victory-diag.exe beside the launcher (built from the source with the diagnostics feature; not in the release). While playing, F2 saves the frame being drawn, with everything needed to look at it later, under %LOCALAPPDATA%\\foxhound\\captures (several GB each)."),
+                    "Diagnostics: for finding faults. Needs foxydillo-diag.exe beside the launcher (built from the source with the diagnostics feature; not in the release). While playing, F2 saves the frame being drawn, with everything needed to look at it later, under %LOCALAPPDATA%\\foxydillo\\captures (several GB each)."),
                 new Opt("log", "Log", false, "full",
                     new string[] { "full", "warn" },
                     new string[] { "Full (for bug reports)", "Warnings only" },
@@ -546,7 +551,7 @@ namespace Foxhound
 
         public static readonly string CaptureDir = Path.Combine(Store.Dir, "captures");
 
-        public static bool DiagThere() { return File.Exists(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "victory-diag.exe")); }
+        public static bool DiagThere() { return File.Exists(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "foxydillo-diag.exe")); }
 
         public static bool Diag(Store s) { return s.Get("build", "release") == "diag" && DiagThere(); }
 
@@ -556,8 +561,8 @@ namespace Foxhound
             return dir.Length > 0 && File.Exists(Path.Combine(dir, "sl.interposer.dll")) ? dir : "";
         }
 
-        // Where the layer keeps its caches unless told otherwise (victory-core's default).
-        public static readonly string DefaultCacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "victory", "cache");
+        // Where the layer keeps its caches unless told otherwise (victory-core's default, this fork's own folder).
+        public static readonly string DefaultCacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "foxydillo", "cache");
 
         // The cache folder chosen in the launcher, if it is still there ("": the default).
         public static string CacheDir(Store s)
@@ -634,10 +639,12 @@ namespace Foxhound
             string profile = s.Get("profile", "1");
             if (profile == "2" || profile == "3" || profile == "4")
             {
-                env["VICTORY_DATA_DIR"] = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "victory", "data-profile" + profile);
+                env["VICTORY_DATA_DIR"] = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "foxydillo", "data-profile" + profile);
                 env["VICTORY_GAMERTAG"] = "Player " + profile;
             }
             env["VICTORY_LOG"] = s.Get("log", "full") == "warn" ? "warn" : "info";
+            // This launcher keeps the log of the run (with the switches in its first line): the game's own copy would double it.
+            env["VICTORY_OWN_LOG"] = "0";
             if (Diag(s)) env["VICTORY_RECORD"] = CaptureDir;
             foreach (string raw in s.Get("extra", "").Split('\n'))
             {
@@ -862,7 +869,7 @@ namespace Foxhound
     // Display scaling (issue #38). The forms are laid out by hand in pixels of a 96-DPI screen, while their
     // fonts, given in points, grow with the display's scaling; at 150 % the text no longer fitted its places.
     // Each form's finished layout is scaled once by the display's DPI before it is shown (WinForms' own
-    // automatic scaling is off, so nothing is scaled twice). FOXHOUND_TEST_DPI=<dpi> lays the windows out as
+    // automatic scaling is off, so nothing is scaled twice). FOXYDILLO_TEST_DPI=<dpi> lays the windows out as
     // at that DPI on any screen (fonts made bigger to match), to check them without changing Windows.
     static class Scaling
     {
@@ -878,7 +885,7 @@ namespace Foxhound
         static float TestDpi()
         {
             float v;
-            string t = Environment.GetEnvironmentVariable("FOXHOUND_TEST_DPI");
+            string t = Environment.GetEnvironmentVariable("FOXYDILLO_TEST_DPI");
             return t != null && float.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out v) && v >= 72f && v <= 480f ? v : 0f;
         }
 
@@ -1069,7 +1076,7 @@ namespace Foxhound
 
         public LoadingForm()
         {
-            Text = "Foxhound";
+            Text = "Foxydillo";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false; MinimizeBox = false; ControlBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -1114,7 +1121,7 @@ namespace Foxhound
     }
 
     // The settings while playing (F1).
-    // The keyboard and mouse controls: %LOCALAPPDATA%\foxhound\controls.txt. The game reads it
+    // The keyboard and mouse controls: %LOCALAPPDATA%\foxydillo\controls.txt. The game reads it
     // (VICTORY_CONTROLS_FILE) when it starts and again within half a second of every change.
     // Lines "<function> <key> <key>" (virtual keys in hex, 0 for none), "mouse 0|1",
     // "sensitivity <x>", "invert_y 0|1", "deadzone <x>". A gamepad works beside them.
@@ -1247,7 +1254,7 @@ namespace Foxhound
 
         public ControlsForm(bool overGame)
         {
-            Text = "Foxhound controls";
+            Text = "Foxydillo controls";
             FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
             ShowInTaskbar = false; TopMost = overGame; KeyPreview = true;
             StartPosition = FormStartPosition.CenterParent;
@@ -1369,7 +1376,7 @@ namespace Foxhound
 
         public MenuForm(Store store, Card card)
         {
-            Text = "Foxhound settings";
+            Text = "Foxydillo settings";
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false; TopMost = true; KeyPreview = true;
             StartPosition = FormStartPosition.Manual;
@@ -1419,7 +1426,7 @@ namespace Foxhound
 
         bool Ask(string text)
         {
-            return MessageBox.Show(this, text, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+            return MessageBox.Show(this, text, "Foxydillo", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
         }
 
         void Count()
@@ -1451,7 +1458,7 @@ namespace Foxhound
         IntPtr window = IntPtr.Zero;
         bool quitting;
 
-        string Victory { get { return Path.Combine(here, Settings.Diag(store) ? "victory-diag.exe" : "victory.exe"); } }
+        string Victory { get { return Path.Combine(here, Settings.Diag(store) ? "foxydillo-diag.exe" : "foxydillo.exe"); } }
 
         readonly bool playAtOnce;
         readonly bool prepareOnly;
@@ -1473,14 +1480,14 @@ namespace Foxhound
                     if (exe != null) { store.Set("game_exe", Path.GetFullPath(exe)); store.Save(); }
                 }
             }
-            Text = "Foxhound";
+            Text = "Foxydillo";
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Theme.Back;
             AutoScaleMode = AutoScaleMode.None;
             const int w = 600, x = 28;
-            Label head = Theme.Label("Foxhound", Theme.Head, Theme.Text);
+            Label head = Theme.Label("Foxydillo", Theme.Head, Theme.Text);
             head.Location = new Point(x, 18);
             Label sub = Theme.Label("Runs your own copy of the title. No game files are included.", Theme.Small, Theme.Dim);
             sub.Location = new Point(x + 2, 56);
@@ -1579,13 +1586,13 @@ namespace Foxhound
         {
             if (!File.Exists(Victory))
             {
-                status.Text = "victory.exe is not beside this launcher. Keep the files of the release together.";
+                status.Text = "foxydillo.exe is not beside this launcher. Keep the files of the release together.";
                 return;
             }
             string exe = store.Get("game_exe", "");
             if (exe.Length == 0 || !File.Exists(exe))
             {
-                MessageBox.Show(this, "Welcome.\n\nChoose the folder that holds your own copy of the title (the folder with its .exe). It is asked once.", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "Welcome.\n\nChoose the folder that holds your own copy of the title (the folder with its .exe). It is asked once.", "Foxydillo", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 PickGame();
             }
             if (store.Get("shortcut_made", "0") != "1" && File.Exists(store.Get("game_exe", "")))
@@ -1625,7 +1632,7 @@ namespace Foxhound
                         status.Text = "";
                         return;
                     }
-                    if (MessageBox.Show(this, "The title's executable was not found in\n" + d.SelectedPath + "\n(nor one folder below). Choose another folder?", "Foxhound", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) return;
+                    if (MessageBox.Show(this, "The title's executable was not found in\n" + d.SelectedPath + "\n(nor one folder below). Choose another folder?", "Foxydillo", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) return;
                 }
             }
         }
@@ -1666,7 +1673,7 @@ namespace Foxhound
         {
             using (FolderBrowserDialog d = new FolderBrowserDialog())
             {
-                d.Description = "A folder for Foxhound's caches (translated shaders, pipelines: several GB). They are made again there on the next start (once). The old folder (" + Settings.DefaultCacheDir + " unless changed before) can then be deleted by hand. Choose the default folder to go back.";
+                d.Description = "A folder for Foxydillo's caches (translated shaders, pipelines: several GB). They are made again there on the next start (once). The old folder (" + Settings.DefaultCacheDir + " unless changed before) can then be deleted by hand. Choose the default folder to go back.";
                 d.ShowNewFolderButton = true;
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 string chosen = Path.GetFullPath(d.SelectedPath);
@@ -1687,7 +1694,7 @@ namespace Foxhound
                 string found = InterposerFolder(d.SelectedPath, 3);
                 if (found == null)
                 {
-                    MessageBox.Show(this, "No sl.interposer.dll in that folder or below it.", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(this, "No sl.interposer.dll in that folder or below it.", "Foxydillo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
                 store.Set("streamline_dir", found);
@@ -1702,11 +1709,11 @@ namespace Foxhound
         {
             try
             {
-                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Foxhound.lnk");
+                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Foxydillo.lnk");
                 IShellLinkW link = (IShellLinkW)new ShellLinkObject();
                 link.SetPath(Application.ExecutablePath);
                 link.SetWorkingDirectory(here);
-                link.SetDescription("Foxhound launcher");
+                link.SetDescription("Foxydillo launcher");
                 ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(path, false);
                 return true;
             }
@@ -1720,15 +1727,15 @@ namespace Foxhound
             if (game != null || loading != null) return;
             store.Set("extra", extraBox.Text.Replace("\r", ""));
             store.Save();
-            if (!File.Exists(Victory)) { status.Text = "victory.exe is not beside this launcher."; return; }
+            if (!File.Exists(Victory)) { status.Text = "foxydillo.exe is not beside this launcher."; return; }
             string exe = store.Get("game_exe", "");
             if (exe.Length == 0 || !File.Exists(exe)) { PickGame(); exe = store.Get("game_exe", ""); if (exe.Length == 0 || !File.Exists(exe)) return; }
             string memory = MemoryCheck.Warning();
-            if (memory != null && MessageBox.Show(this, memory, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            if (memory != null && MessageBox.Show(this, memory, "Foxydillo", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             bool fetchD3d12 = D3d12Check.Missing(here);
-            if (fetchD3d12 && MessageBox.Show(this, D3d12Check.Question, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            if (fetchD3d12 && MessageBox.Show(this, D3d12Check.Question, "Foxydillo", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             {
-                status.Text = "On Windows 10 the game needs Microsoft's Direct3D 12 runtime beside victory.exe.";
+                status.Text = "On Windows 10 the game needs Microsoft's Direct3D 12 runtime beside foxydillo.exe.";
                 return;
             }
             Dictionary<string, string> env = Settings.Environment_(store, card);
@@ -1791,13 +1798,13 @@ namespace Foxhound
                     // The supported build has 25,758 (before a first pass has counted them here).
                     if (total == 0) total = 25758;
                     int last = 0;
-                    Stage("Translating the title's shaders", "Once per version of Foxhound and set of switches: a few minutes.", -1, 0);
+                    Stage("Translating the title's shaders", "Once per version of Foxydillo and set of switches: a few minutes.", -1, 0);
                     int code = RunTool("shaders \"" + Path.GetDirectoryName(exe) + "\"", toolEnv, prepLog, delegate(string line)
                     {
                         Match m = Regex.Match(line, @"^(\d+) shaders in the cache");
                         if (!m.Success) return;
                         last = int.Parse(m.Groups[1].Value);
-                        Stage("Translating the title's shaders", string.Format("{0:N0} shaders done, {1:0} s. Once per version of Foxhound and set of switches.", last, (DateTime.Now - began).TotalSeconds), last, total);
+                        Stage("Translating the title's shaders", string.Format("{0:N0} shaders done, {1:0} s. Once per version of Foxydillo and set of switches.", last, (DateTime.Now - began).TotalSeconds), last, total);
                     });
                     if (cancelled) { Ui(delegate { BackToLauncher("Cancelled."); }); return; }
                     if (code != 0) { Ui(delegate { BackToLauncher("The shaders could not be translated (see prepare.log under Logs). Is the game folder right?"); }); return; }
@@ -1805,7 +1812,7 @@ namespace Foxhound
                     if (last > 0) { int t = last; Ui(delegate { store.Set("shader_total", t.ToString()); store.Save(); }); }
                 }
                 began = DateTime.Now;
-                Stage("Compiling pipelines", "Those earlier runs asked for. Seconds; much longer after an update of Foxhound or of the graphics driver.", -1, 0);
+                Stage("Compiling pipelines", "Those earlier runs asked for. Seconds; much longer after an update of Foxydillo or of the graphics driver.", -1, 0);
                 int known = -1;
                 Ui(delegate { if (loading != null) loading.CanSkip(true); });
                 RunTool("warm", toolEnv, prepLog, delegate(string line)
@@ -1872,7 +1879,7 @@ namespace Foxhound
                 };
                 p.OutputDataReceived += on;
                 p.ErrorDataReceived += on;
-                lock (gate) { w.WriteLine("> victory.exe " + arguments); }
+                lock (gate) { w.WriteLine("> foxydillo.exe " + arguments); }
                 p.Start();
                 tool = p;
                 p.BeginOutputReadLine(); p.BeginErrorReadLine();
@@ -1902,13 +1909,13 @@ namespace Foxhound
             try
             {
                 // The last 8 logs are kept.
-                string[] old = Directory.GetFiles(Store.LogDir, "foxhound-*.log");
+                string[] old = Directory.GetFiles(Store.LogDir, "foxydillo-*.log");
                 Array.Sort(old, StringComparer.Ordinal);
                 for (int n = 0; n < old.Length - 7; n++) { try { File.Delete(old[n]); } catch (IOException) { } }
                 // A capture trigger left by an earlier run (the layer watches the file and does not remove it) would
                 // capture this run's first frame, and a run takes one capture: F2 then did nothing (2026-11-29).
                 try { File.Delete(Path.Combine(Settings.CaptureDir, "go")); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-                logPath = Path.Combine(Store.LogDir, "foxhound-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
+                logPath = Path.Combine(Store.LogDir, "foxydillo-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
                 log = new StreamWriter(logPath, false, new UTF8Encoding(false));
                 log.AutoFlush = true;
                 List<string> parts = new List<string>();
@@ -2096,11 +2103,11 @@ namespace Foxhound
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             bool first;
-            using (Mutex one = new Mutex(true, "FoxhoundLauncher-7c1e", out first))
+            using (Mutex one = new Mutex(true, "FoxydilloLauncher-4b9e2a", out first))
             {
                 if (!first)
                 {
-                    MessageBox.Show("Foxhound is running already (press F1 in the game for its settings).", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show("Foxydillo is running already (press F1 in the game for its settings).", "Foxydillo", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
                 Application.Run(new MainForm(args));

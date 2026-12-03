@@ -621,6 +621,10 @@ pub(crate) struct State {
     >,
     /// The list ran and its dynamic slots were given back.
     tables_gone: bool,
+    /// What the dynamic slots of its tables show through the list's own
+    /// copies of views, held until the slots are given back
+    /// (`crate::descriptor::host::Holds`, `VICTORY_LIST_HOLDS`).
+    holds: crate::descriptor::host::Holds,
     /// This recording, for [`crate::descriptor::host::HostHeap::make_listed`]
     /// (0: it has none yet).
     recording: u64,
@@ -633,6 +637,7 @@ impl Drop for State {
         if !self.dynamic.is_empty() {
             crate::descriptor::release_dynamic_batch(self.dynamic.drain(..));
         }
+        self.holds.let_go();
     }
 }
 
@@ -655,6 +660,7 @@ impl State {
         if !self.dynamic.is_empty() {
             crate::descriptor::release_dynamic_batch(self.dynamic.drain(..));
         }
+        self.holds.let_go();
         self.fresh_tables.clear();
         self.recording = 0;
         self.root_srv_slots.clear();
@@ -1462,6 +1468,7 @@ impl State {
         if !self.dynamic.is_empty() {
             crate::descriptor::release_dynamic_batch(self.dynamic.drain(..));
         }
+        self.holds.let_go();
         self.pipeline = pipeline as usize;
         self.heaps = [0; 2];
         self.graphics.clear();
@@ -4839,7 +4846,7 @@ impl State {
                 // (With `VICTORY_MIRROR_CBV=1` also how the pipeline reads the entries: a
                 // table whose constant buffers one pipeline's programs read from a
                 // host copy only is not that of another that reads them as raw bytes.)
-                let by_reads = if crate::descriptor::host::mirror_cbv() { group.mirror_key } else { 0 };
+                let by_reads = if crate::descriptor::host::mirror_exclude() { group.mirror_key } else { 0 };
                 (table, n, h.0 ^ by_reads)
             };
             // Who reads of it, and as what, as far as [`readable`] goes by it.
@@ -4926,6 +4933,7 @@ impl State {
                 }
             }
             let list_views = crate::descriptor::host::list_views();
+            let list_holds = crate::descriptor::host::list_holds();
             if self.recording == 0 {
                 static NEXT: AtomicU64 = AtomicU64::new(1);
                 self.recording = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -4966,6 +4974,7 @@ impl State {
                             )
                         },
                         &mut batch,
+                        list_holds.then_some(&mut self.holds),
                     )
                 {
                     let kind = used
@@ -5032,8 +5041,9 @@ impl State {
                         // Only what the programs read as a constant buffer and nothing
                         // else: no twin (raw bytes by vector loads) and no view of its own
                         // for another read of the slot.
-                        let reads_only_as_constant = used.is_some_and(|u| u.kind == ResourceType::Cbv)
-                            && group.raw_read.binary_search(&k).is_err();
+                        let reads_only_as_constant = !crate::descriptor::host::mirror_exclude()
+                            || (used.is_some_and(|u| u.kind == ResourceType::Cbv)
+                                && group.raw_read.binary_search(&k).is_err());
                         if mirror_cbv && !reads_only_as_constant && crate::mirror_stats::on() {
                             crate::mirror_stats::mirrored(3);
                         }
@@ -6158,7 +6168,46 @@ impl RecordHash {
     }
 }
 
+/// Views brought up to date for draws since the last line of the log, and of them the ones
+/// found already up to date at the list's epoch ([`readable`], `VICTORY_READY_VIEWS`).
+pub(crate) static READIED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Whether a view brought up to date for a draw is not again before the list's epoch moves on
+/// (`VICTORY_READY_VIEWS`, on unless `0`): the same views are brought up to date for thousands
+/// of draws a frame, ~20% of the list-translating threads' time in the perf10 profile. (As
+/// `VICTORY_READY_ONCE` does for a whole table read again.) From perf14, where it took 75-79%
+/// of these away and the translation ~10% a call.
+fn ready_views() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_READY_VIEWS").is_none_or(|v| v != "0"))
+}
+
+/// Brings what `view` shows up to date for a draw of `list` that reads it as `kind`, once per
+/// epoch of the list ([`HostList::readied`]). Not once for the depth target the draw also
+/// tests: that the draw reads it is noted for the draw ([`TESTED_DEPTH`]).
 fn readable(list: &HostList, kind: ResourceType, view: &View) {
+    if !ready_views() {
+        return readable_now(list, kind, view);
+    }
+    let (tested, _) = TESTED_DEPTH.get();
+    let tested_here = tested != 0 && matches!(view, View::Shader(r, _) | View::Unordered(r, _, _) if *r == tested);
+    if tested_here {
+        return readable_now(list, kind, view);
+    }
+    let key = {
+        use std::hash::BuildHasher;
+        std::hash::BuildHasherDefault::<crate::host::AddressHash>::default().hash_one((view, kind, STORES.get()))
+    };
+    READIED[0].fetch_add(1, Ordering::Relaxed);
+    if list.readied(key) {
+        READIED[1].fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    readable_now(list, kind, view);
+    list.note_readied(key);
+}
+
+fn readable_now(list: &HostList, kind: ResourceType, view: &View) {
     const UNORDERED_ACCESS: u32 = 0x8;
     let placed = crate::descriptor::host::placed_texture(view);
     let view = placed.as_ref().unwrap_or(view);

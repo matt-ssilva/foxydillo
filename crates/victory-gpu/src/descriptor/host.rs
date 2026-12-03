@@ -145,6 +145,9 @@ fn mirror_pc() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_MIRROR_CBV_PC").is_none_or(|v| v != "0"))
 }
 
+/// The heap whose run of copies the statistics tell of (the first to make one).
+static FIRST_RUN_HEAP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// How many host copies a heap makes views of for its constant buffers
 /// (`VICTORY_MIRROR_COPIES`, at most 4,095); a constant buffer in another
 /// is made as before.
@@ -4419,6 +4422,9 @@ impl HostHeap {
                 "VICTORY_MIRROR_CBV: constant buffers are read from a host copy"
             );
         }
+        if self.id() == FIRST_RUN_HEAP.load(std::sync::atomic::Ordering::Relaxed) || FIRST_RUN_HEAP.compare_exchange(0, self.id(), std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed).is_ok() {
+            crate::mirror_stats::copy_registered(copies.held.len(), start, width >> 20, shadow.carded());
+        }
         copies.held.push(shadow.clone());
         copies.index.insert(shadow.id(), (slot, covered));
         Some((slot, covered))
@@ -4468,6 +4474,10 @@ impl HostHeap {
             entry.add(2).write_volatile(size);
             entry.add(3).write_volatile(0);
             entry.write_volatile(view);
+        }
+        if crate::mirror_stats::on() {
+            let base = self.copies.lock().unwrap_or_else(|e| e.into_inner()).base.unwrap_or(0);
+            crate::mirror_stats::from_copy(view.wrapping_sub(base) as usize);
         }
         true
     }

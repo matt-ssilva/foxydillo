@@ -102,6 +102,26 @@ static UNNAMED: [AtomicU64; N] = [ZERO; N];
 /// (made as before), refused by the heap (not a title buffer's copy, run full, out of reach; made as before).
 static MIRRORED: [AtomicU64; 4] = [ZERO; 4];
 
+/// Constant buffers read from each copy of the heap's run, by its place in the run (the first 32).
+static BY_COPY: [AtomicU64; 32] = [ZERO; 32];
+/// What each of them is: where its title memory begins, its megabytes, whether it is on the card.
+static COPY_INFO: std::sync::Mutex<Vec<(u64, u64, bool)>> = std::sync::Mutex::new(Vec::new());
+
+/// The copy at place `n` of the run is made (a view heap's first run: the others' are not told).
+pub(crate) fn copy_registered(n: usize, start: u64, mb: u64, carded: bool) {
+    let mut info = COPY_INFO.lock().unwrap_or_else(|e| e.into_inner());
+    if info.len() == n {
+        info.push((start, mb, carded));
+    }
+}
+
+/// A constant buffer was read from the copy at place `n` of the run.
+pub(crate) fn from_copy(n: usize) {
+    if let Some(c) = BY_COPY.get(n) {
+        bump(c);
+    }
+}
+
 /// A constant buffer of a fresh table: 0 read from a host copy, 1 no copy found, 2 the heap refused it,
 /// 3 not one the programs read as a constant buffer only (made as before).
 pub(crate) fn mirrored(kind: usize) {
@@ -357,6 +377,19 @@ pub(crate) fn log(frames: f64) {
             m[2],
             m[3],
         );
+        let by = take(&BY_COPY, frames);
+        let info = COPY_INFO.lock().unwrap_or_else(|e| e.into_inner());
+        let mut order: Vec<usize> = (0..by.len()).filter(|&i| by[i] >= 0.5).collect();
+        order.sort_by(|&a, &b| by[b].total_cmp(&by[a]));
+        let shown: Vec<String> = order
+            .iter()
+            .take(8)
+            .map(|&i| match info.get(i) {
+                Some(&(start, mb, carded)) => format!("#{i} {start:#x} ({mb} MB, {}): {:.0}", if carded { "card" } else { "PC" }, by[i]),
+                None => format!("#{i}: {:.0}", by[i]),
+            })
+            .collect();
+        tracing::info!("mirror stats (VICTORY_MIRROR_CBV=1), per frame, by copy: {}", shown.join("; "));
     }
     let homes: Vec<[f64; 3]> = HOMES.iter().map(|row| take(row, frames)).collect();
     let bytes = take(&HOME_BYTES, frames);
